@@ -1,0 +1,6 @@
+node_modules/
+coverage/
+k6-results.json
+k6-report.html
+*.log
+.env

@@ -1,0 +1,108 @@
+name: CI — Tests & Performance
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  # ──────────────────────────────────────────────────────────────────────────────
+  # JOB 1 — Automated tests (unit + integration) with coverage
+  # ──────────────────────────────────────────────────────────────────────────────
+  test:
+    name: Automated Tests (Jest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm run test:unit
+
+      - name: Run integration tests
+        run: npm run test:integration
+
+      - name: Run full test suite with coverage
+        run: npm test -- --coverage
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 7
+
+  # ──────────────────────────────────────────────────────────────────────────────
+  # JOB 2 — Performance / Load test (k6)
+  # Only runs on push to main to avoid noise on every PR
+  # ──────────────────────────────────────────────────────────────────────────────
+  load-test:
+    name: Performance Test (k6)
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Start API server in background
+        run: |
+          node src/server.js &
+          echo "SERVER_PID=$!" >> $GITHUB_ENV
+
+      - name: Wait for server to be ready
+        run: |
+          echo "Waiting for server..."
+          for i in $(seq 1 15); do
+            curl -sf http://localhost:3000/health && echo "Server ready!" && exit 0
+            echo "Attempt $i failed, retrying in 2s..."
+            sleep 2
+          done
+          echo "Server did not start in time" && exit 1
+
+      - name: Run k6 load test
+        run: |
+          k6 run \
+            --out json=k6-results.json \
+            tests/performance/load-test.js
+        env:
+          BASE_URL: http://localhost:3000
+
+      - name: Upload k6 results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: k6-results
+          path: |
+            k6-results.json
+            k6-report.html
+          retention-days: 7
+
+      - name: Stop API server
+        if: always()
+        run: kill $SERVER_PID || true
